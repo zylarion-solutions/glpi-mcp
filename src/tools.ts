@@ -11,7 +11,16 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import type { BackendSource } from "./glpi/factory.js";
 import { ITIL_TYPES, type GlpiBackend, type ItilType } from "./glpi/types.js";
+import { assertSafeFields, classifyItemtype, planDelete, planGenericWrite } from "./admin.js";
 import { resolveAll, resolveRef, type Ref } from "./resolve.js";
+import {
+  confirmSchema,
+  guarded,
+  registerAdminReadTools,
+  registerAdminWriteTools,
+  registerBulkTools,
+  type ToolContext,
+} from "./tools-admin.js";
 
 const MAX_TEXT = 100_000;
 
@@ -123,6 +132,7 @@ export function registerTools(server: McpServer, source: BackendSource, config: 
       identity: source.identity === "user" ? "the connected user's own GLPI account" : "the configured service account",
       read_only: config.readOnly,
       delete_allowed: !config.readOnly && config.allowDelete,
+      admin_allowed: !config.readOnly && config.allowAdmin,
       max_limit: config.maxLimit,
       max_file_mb: Math.round(config.maxFileBytes / 1024 / 1024),
     })),
@@ -508,6 +518,9 @@ export function registerTools(server: McpServer, source: BackendSource, config: 
     ),
   );
 
+  const ctx: ToolContext = { config, add, run: run as ToolContext["run"], read, write, limitSchema, id, ref };
+  registerAdminReadTools(ctx);
+
   add(
     "glpi_raw_get",
     "Raw GET on the GLPI API",
@@ -855,34 +868,88 @@ export function registerTools(server: McpServer, source: BackendSource, config: 
     ),
   );
 
+  registerBulkTools(ctx);
+  if (config.allowAdmin) registerAdminWriteTools(ctx);
+
+  /**
+   * Generic writes: regular itemtypes are written directly; configuration
+   * itemtypes need GLPI_ALLOW_ADMIN and a confirmed preview; permissions,
+   * authentication and system settings are never written.
+   */
+  const checkItemtype = (t: string) => {
+    const kind = classifyItemtype(t);
+    if (kind === "blocked") {
+      throw new Error(`${t} (permissions, authentication or system settings) cannot be changed through this server. Use GLPI directly.`);
+    }
+    if (kind === "admin" && !config.allowAdmin) {
+      throw new Error(`${t} is configuration. The server administrator must enable GLPI_ALLOW_ADMIN to change it.`);
+    }
+    return kind;
+  };
+  const genericWrite = (toolName: string, withId: boolean) => {
+    const confirmed = guarded(run as ToolContext["run"], toolName, (b, a) => planGenericWrite(b, a.itemtype, withId ? a.id : undefined, a.fields));
+    return async (a: any): Promise<ToolResult> => {
+      let kind: string;
+      try {
+        kind = checkItemtype(a.itemtype);
+      } catch (err) {
+        return fail(err);
+      }
+      if (kind === "admin") return confirmed(a);
+      try {
+        assertSafeFields(a.itemtype, a.fields ?? {});
+      } catch (err) {
+        return fail(err);
+      }
+      const { confirm: _ignored, ...args } = a;
+      return run((b, x: any) => (withId ? b.updateItem(x.itemtype, x.id, x.fields) : b.createItem(x.itemtype, x.fields)))(args);
+    };
+  };
+
   add(
     "glpi_create_item",
     "Create a GLPI item",
     "Create an item of any itemtype (asset, location, KB article...). Fields use the active API's field names; " +
-      "list them with glpi_describe_itemtype (record_fields) or look at an existing item with glpi_get_item.",
-    { itemtype, fields: fieldsObj },
+      "list them with glpi_describe_itemtype (record_fields) or look at an existing item with glpi_get_item. " +
+      "Configuration itemtypes (SLAs, rules, groups, users...) return a preview and need confirm.",
+    { itemtype, fields: fieldsObj, confirm: confirmSchema },
     write,
-    run((b, a: any) => b.createItem(a.itemtype, a.fields)),
+    genericWrite("glpi_create_item", false),
   );
 
   add(
     "glpi_update_item",
     "Update a GLPI item",
-    "Change fields of an item of any itemtype. Fields use the active API's field names.",
-    { itemtype, id, fields: fieldsObj },
+    "Change fields of an item of any itemtype. Fields use the active API's field names. Configuration itemtypes " +
+      "(SLAs, rules, groups, users...) return a preview and need confirm.",
+    { itemtype, id, fields: fieldsObj, confirm: confirmSchema },
     { ...write, idempotentHint: true },
-    run((b, a: any) => b.updateItem(a.itemtype, a.id, a.fields)),
+    genericWrite("glpi_update_item", true),
   );
 
   if (!config.allowDelete) return names;
 
+  const confirmedDelete = guarded(run as ToolContext["run"], "glpi_delete_item", (b, a) => planDelete(b, a.itemtype, a.id, a.purge));
   add(
     "glpi_delete_item",
     "Delete a GLPI item",
-    "Move an item to the trash, or purge it permanently with purge=true. Always confirm with the user first.",
-    { itemtype, id, purge: z.boolean().default(false).describe("Delete permanently instead of moving to the trash") },
+    "Move an item to the trash, or purge it permanently with purge=true. Always returns a preview and a " +
+      "confirmation code first; nothing is deleted until the user approves and the code is sent back.",
+    {
+      itemtype,
+      id,
+      purge: z.boolean().default(false).describe("Delete permanently instead of moving to the trash"),
+      confirm: confirmSchema,
+    },
     { ...write, destructiveHint: true, idempotentHint: true },
-    run((b, a: any) => b.deleteItem(a.itemtype, a.id, a.purge)),
+    async (a: any) => {
+      try {
+        checkItemtype(a.itemtype);
+      } catch (err) {
+        return fail(err);
+      }
+      return confirmedDelete(a);
+    },
   );
 
   return names;

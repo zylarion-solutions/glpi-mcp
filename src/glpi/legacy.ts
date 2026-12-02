@@ -614,7 +614,18 @@ export class LegacyBackend implements GlpiBackend {
 
   async rawGet(path: string, query?: Record<string, unknown>): Promise<unknown> {
     const clean = path.replace(/^\/*(apirest\.php\/)?/, "");
-    if (clean.includes("..")) throw new Error("Invalid path");
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(clean);
+      } catch {
+        throw new Error("Invalid path");
+      }
+    })();
+    if (decoded.includes("..") || /[\\?#]/.test(decoded)) throw new Error("Invalid path");
+    // Session endpoints change state even on GET.
+    if (/^(initSession|killSession|changeActiveProfile|changeActiveEntities|lostPassword)\b/i.test(decoded)) {
+      throw new Error("Session endpoints are not available through glpi_raw_get");
+    }
     const res = await this.request("GET", clean, { query });
     return { status: res.status, total: totalFromContentRange(res.headers), body: res.body };
   }

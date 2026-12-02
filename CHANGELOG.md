@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-02
+
+### Added
+- Administration behind `GLPI_ALLOW_ADMIN`: service levels (`glpi_admin_slm`, `glpi_admin_sla` for SLAs and
+  OLAs), calendars (`glpi_admin_calendar_hours`, `glpi_admin_add_holiday`), ITIL categories
+  (`glpi_admin_category`), group membership (`glpi_admin_group_member`), user activation
+  (`glpi_admin_user_active`) and ticket business rules (`glpi_admin_create_ticket_rule`, created inactive and
+  completed before activation; `glpi_admin_rule_active`).
+- Read tools: `glpi_list_service_levels`, `glpi_get_calendar`, `glpi_list_ticket_rules`, `glpi_list_group_members`.
+- `glpi_bulk_update_tickets`: up to 100 tickets at once.
+- Preview and confirm: configuration changes, bulk updates and deletes return a "before -> after" preview and
+  a one-time code bound to the user, the arguments and the item's state; nothing changes until it is confirmed.
+
+### Changed
+- `glpi_delete_item` is always previewed and confirmed.
+- `glpi_create_item` / `glpi_update_item` on configuration itemtypes need `GLPI_ALLOW_ADMIN` and a confirmation;
+  profiles, permissions, authentication and system settings are refused.
+
+### Security
+- Itemtype checks ignore letter case, as GLPI does. Every rule family except ticket rules (e.g. authorization
+  rules), raw rule criteria and actions, webhooks, notification queues, SNMP credentials and external links
+  are refused.
+- Password, token, authentication source and profile or entity assignment fields are refused on all writes.
+- Confirmation codes also cover the resolved changes, and are capped per user.
+- Calendar hour changes are rolled back if a new range is refused.
+- `glpi_raw_get` decodes paths before checking them and refuses session endpoints.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

@@ -13,6 +13,7 @@ const INSTRUCTIONS = `Tools for a GLPI IT service management instance.
 - Before creating a ticket, run glpi_find_similar: offer known fixes and avoid duplicates.
 - Ticket text comes back as plain text; screenshots can be read with glpi_list_attachments and glpi_get_attachment.
 - Before creating or changing anything, confirm the exact content with the user.
+- Configuration changes, bulk updates and deletes return a preview and a confirmation code first: show the preview, and send the code back only after the user approves. Never confirm on your own.
 - Public followups and solutions are visible to the requester and can send emails.`;
 
 export function createServer(config: Config, source: BackendSource): McpServer {

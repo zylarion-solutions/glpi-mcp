@@ -85,7 +85,50 @@ Clients that support MCP prompts show these as commands (in Claude: type `/` and
 `glpi_create_kb_article` (category, entity visibility, link to the source ticket), `glpi_create_item`,
 `glpi_update_item`.
 
-**Delete** (only with `GLPI_READ_ONLY=false` **and** `GLPI_ALLOW_DELETE=true`): `glpi_delete_item`.
+**Bulk** (with `GLPI_READ_ONLY=false`, always previewed): `glpi_bulk_update_tickets` (up to 100 tickets).
+
+**Delete** (only with `GLPI_READ_ONLY=false` **and** `GLPI_ALLOW_DELETE=true`, always previewed): `glpi_delete_item`.
+
+### Administration (SLAs, calendars, categories, groups, users, rules)
+
+Read (always available): `glpi_list_service_levels`, `glpi_get_calendar`, `glpi_list_ticket_rules`,
+`glpi_list_group_members`.
+
+Change (only with `GLPI_READ_ONLY=false` **and** `GLPI_ALLOW_ADMIN=true`):
+
+| Tool | What it does |
+|------|--------------|
+| `glpi_admin_slm` | Create or update a service level (SLM): name, calendar, entity |
+| `glpi_admin_sla` | Create or update an SLA or OLA: time to own / resolve, value and unit |
+| `glpi_admin_calendar_hours` | Set the working hours of weekdays, or close days |
+| `glpi_admin_add_holiday` | Add a holiday to a calendar (optionally every year) |
+| `glpi_admin_category` | Create or update an ITIL category: parent, default group/technician, portal visibility |
+| `glpi_admin_group_member` | Add or remove a user in a group, or make them manager |
+| `glpi_admin_user_active` | Activate or deactivate a user |
+| `glpi_admin_create_ticket_rule` | Create a ticket business rule (criteria + actions); inactive by default |
+| `glpi_admin_rule_active` | Turn a ticket rule on or off |
+
+**Every configuration change, bulk update and delete is previewed first.** The tool returns the exact
+"before → after" changes and a one-time confirmation code; nothing changes until the user approves and the
+assistant sends the code back. The code is bound to the user, the exact arguments, the resolved changes and
+the state of the item: if someone edits the item in between, a name now points elsewhere, or the arguments
+differ, it is refused. Codes expire after 10 minutes. If a calendar change fails halfway, the previous hours
+are put back.
+
+The confirmation protects against mistakes, not against a manipulated assistant: it cannot prove that a
+human approved the change. Ticket text, followups and documents are written by requesters and could contain
+instructions aimed at the assistant (prompt injection). Read each preview before approving it, enable
+`GLPI_ALLOW_ADMIN` only on deployments used by GLPI administrators, and rely on GLPI profile rights as the
+real limit. Bulk updates are applied ticket by ticket: if one fails, the earlier ones stay changed and the
+result lists what was and was not applied.
+
+The generic `glpi_create_item` / `glpi_update_item` follow the same rule for configuration itemtypes, and
+**permissions, authentication and system settings** (profiles, profile assignments, general configuration,
+LDAP/mail authentication, API clients, mail collectors, automatic actions, webhooks, external links, rules
+other than ticket rules such as authorization rules) are never changed through this server, whatever the
+letter case of the itemtype. Passwords, tokens, authentication source and profile or entity assignment
+fields are refused on every itemtype. GLPI still applies each person's own rights: a technician without SLA rights cannot change SLAs here
+either.
 
 Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`) so clients ask before writing.
 
@@ -235,6 +278,7 @@ How it is protected:
 | `GLPI_HLAPI_VERSION` | `auto` | `auto` = newest 2.x offered (else newest), or exact `2.3`, `3.0`... |
 | `GLPI_READ_ONLY` | `true` | Register write tools only when `false` |
 | `GLPI_ALLOW_DELETE` | `false` | Register the delete tool |
+| `GLPI_ALLOW_ADMIN` | `false` | Register configuration tools (SLAs, calendars, categories, groups, users, rules) |
 | `GLPI_TIMEOUT_MS` | `30000` | Timeout per GLPI request |
 | `GLPI_MAX_LIMIT` | `100` | Max rows per list/search call |
 | `GLPI_MAX_FILE_MB` | `10` | Max attachment size downloaded or uploaded |
@@ -254,13 +298,19 @@ How it is protected:
 
 ## Security notes
 
-- Read-only by default; deleting needs two explicit switches.
+- Read-only by default; deleting and configuration each need their own explicit switch.
+- Configuration changes, bulk updates and deletes are previewed and need a one-time confirmation code bound
+  to the user, the arguments and the item's state.
+- Profiles, permissions, authentication and system settings are never written, nor are password, token or
+  profile-assignment fields. The confirmation guards against accidents, not against prompt injection from
+  ticket content: review previews and keep `GLPI_ALLOW_ADMIN` for administrators.
 - GLPI enforces the acting user's profile and entities on every call; prefer per-user identity over a
   powerful shared account.
 - Secrets come from the environment only and are never logged.
 - HTTP mode refuses to start without authentication (unless `MCP_ALLOW_NO_AUTH=true` for local tests),
   compares tokens in constant time, and binds to `127.0.0.1` unless told otherwise.
-- Itemtypes, file names and raw paths are validated (no path traversal); attachments have a size cap.
+- Itemtypes, file names and raw paths are validated (no path traversal, also when URL-encoded; session
+  endpoints refused); attachments have a size cap.
 - Rich text from GLPI is converted to plain text; links are kept only for http, https, mailto and relative URLs.
 
 ## Development

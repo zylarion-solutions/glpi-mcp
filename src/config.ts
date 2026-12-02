@@ -35,6 +35,8 @@ export interface Config {
   oauth: OAuthCredentials;
   readOnly: boolean;
   allowDelete: boolean;
+  /** Configuration tools (SLAs, calendars, categories, groups, users, rules); needs readOnly=false. */
+  allowAdmin: boolean;
   timeoutMs: number;
   /** Max rows a list/search tool may return in one call. */
   maxLimit: number;
@@ -155,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     readOnly: bool(env.GLPI_READ_ONLY, true),
     allowDelete: bool(env.GLPI_ALLOW_DELETE, false),
+    allowAdmin: bool(env.GLPI_ALLOW_ADMIN, false),
     timeoutMs: int(env.GLPI_TIMEOUT_MS, 30000, "GLPI_TIMEOUT_MS"),
     maxLimit: int(env.GLPI_MAX_LIMIT, 100, "GLPI_MAX_LIMIT"),
     maxFileBytes: int(env.GLPI_MAX_FILE_MB, 10, "GLPI_MAX_FILE_MB") * 1024 * 1024,
