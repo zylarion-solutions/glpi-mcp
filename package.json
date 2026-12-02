@@ -1,6 +1,6 @@
 {
   "name": "glpi-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP server for GLPI (legacy REST API and GLPI 11+ High-Level API) for Claude",
   "main": "dist/index.js",
   "scripts": {

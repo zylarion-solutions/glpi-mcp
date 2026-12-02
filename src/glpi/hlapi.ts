@@ -24,6 +24,14 @@ import {
   type StatsQuery,
   type ValidationDecision,
   type ValidationItem,
+  type AdvancedSearchQuery,
+  type KbArticleInput,
+  type SearchField,
+  type SolutionDecision,
+  type TaskItem,
+  type TaskQuery,
+  type TaskUpdateInput,
+  type TicketLinkType,
   label,
   PRIORITY_LABELS,
   STATUS_LABELS,
@@ -542,6 +550,46 @@ export class HlapiBackend implements GlpiBackend {
 
   async itilStats(_q: StatsQuery): Promise<unknown> {
     throw new UnsupportedFeatureError("Service desk statistics");
+  }
+
+  async myTasks(_q: TaskQuery): Promise<TaskItem[]> {
+    throw new UnsupportedFeatureError("Listing my tasks");
+  }
+
+  async updateTask(_t: ItilType, _id: number, _f: TaskUpdateInput): Promise<unknown> {
+    throw new UnsupportedFeatureError("Updating tasks");
+  }
+
+  async respondSolution(_t: ItilType, _id: number, _d: SolutionDecision, _c?: string): Promise<unknown> {
+    throw new UnsupportedFeatureError("Approving or refusing solutions");
+  }
+
+  async updateFollowup(_id: number, _content: string, _p?: boolean): Promise<unknown> {
+    throw new UnsupportedFeatureError("Editing followups");
+  }
+
+  async linkTickets(_a: number, _b: number, _l: TicketLinkType): Promise<unknown> {
+    throw new UnsupportedFeatureError("Linking tickets");
+  }
+
+  async linkItem(_t: ItilType, _id: number, _it: string, _iid: number): Promise<unknown> {
+    throw new UnsupportedFeatureError("Linking assets to tickets");
+  }
+
+  async itemHistory(_it: string, _id: number, _l: number): Promise<unknown> {
+    throw new UnsupportedFeatureError("Item history");
+  }
+
+  async createKbArticle(_a: KbArticleInput): Promise<unknown> {
+    throw new UnsupportedFeatureError("Creating knowledge base articles with visibility");
+  }
+
+  async describeItemtype(_it: string): Promise<{ itemtype: string; search_fields: SearchField[]; record_fields?: string[] }> {
+    throw new UnsupportedFeatureError("Field discovery", "Use glpi_raw_get on /api.php/doc, or configure legacy credentials.");
+  }
+
+  async advancedSearch(_q: AdvancedSearchQuery): Promise<Page<Record<string, unknown>>> {
+    throw new UnsupportedFeatureError("Advanced search by field");
   }
 }
 

@@ -42,6 +42,19 @@ const itilType = z
 const id = z.number().int().positive();
 const level = z.number().int().min(1).max(5);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
+const datetime = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/, "Use YYYY-MM-DD HH:MM")
+  .transform((v) => {
+    const t = v.replace("T", " ");
+    return t.length === 16 ? `${t}:00` : t;
+  })
+  .describe("Date and time in GLPI server time, YYYY-MM-DD HH:MM");
+const taskState = z
+  .union([z.enum(["information", "todo", "done"]), z.number().int().min(0).max(2)])
+  .transform((v) => (typeof v === "number" ? v : { information: 0, todo: 1, done: 2 }[v]))
+  .describe("information, todo or done (or 0, 1, 2)");
+const searchField = z.union([z.number().int().positive(), z.string().min(1).max(120)]);
 const ref = (what: string) =>
   z
     .union([z.number().int().positive(), z.string().min(1).max(200)])
@@ -403,6 +416,99 @@ export function registerTools(server: McpServer, source: BackendSource, config: 
   );
 
   add(
+    "glpi_my_tasks",
+    "My tasks",
+    "Tasks assigned to the current user (and, by default, to the user's groups) across tickets, changes or " +
+      "problems: to-do by default, planned ones first. Use glpi_update_task or glpi_complete_task on a task_id.",
+    {
+      itil_type: itilType,
+      include_groups: z.boolean().default(true),
+      states: z.array(z.enum(["information", "todo", "done"])).min(1).default(["todo"]),
+      limit: limitSchema,
+    },
+    read,
+    run((b, a: any) =>
+      b.myTasks({
+        itilType: a.itil_type,
+        includeGroups: a.include_groups,
+        states: a.states.map((s: string) => ({ information: 0, todo: 1, done: 2 })[s] as number),
+        limit: a.limit,
+      }),
+    ),
+  );
+
+  add(
+    "glpi_item_history",
+    "History of an item",
+    "Who changed what and when on a ticket, asset, user or any item (GLPI's own history log), newest first.",
+    { itemtype: itemtype.default("Ticket"), id, limit: z.number().int().min(1).max(500).default(50) },
+    read,
+    run((b, a: any) => b.itemHistory(a.itemtype, a.id, a.limit)),
+  );
+
+  add(
+    "glpi_describe_itemtype",
+    "Describe an itemtype",
+    "The fields of an itemtype in this GLPI: search fields (ID, name, uid, type, allowed search types) for " +
+      "glpi_advanced_search, and the record fields to use with glpi_create_item / glpi_update_item. " +
+      "Call it before creating or updating an itemtype you have not used yet. Names are in GLPI's language.",
+    { itemtype },
+    read,
+    run(async (b, a: any) => {
+      const d = await b.describeItemtype(a.itemtype);
+      return {
+        ...d,
+        search_fields: d.search_fields.map((f) => ({
+          id: f.id,
+          name: f.name,
+          uid: f.uid,
+          datatype: f.datatype,
+          searchtypes: f.searchtypes,
+        })),
+      };
+    }),
+  );
+
+  add(
+    "glpi_advanced_search",
+    "Advanced search",
+    "Search any itemtype with GLPI's search engine using any field: filters, displayed columns and sort. Fields " +
+      "can be given by numeric ID, uid or name (see glpi_describe_itemtype). Dates accept GLPI relative values " +
+      "such as NOW, -7DAY or 4HOUR. Example: Computers whose 'Last update' is older than 90 days.",
+    {
+      itemtype,
+      filters: z
+        .array(
+          z.object({
+            field: searchField,
+            searchtype: z.enum(["contains", "equals", "notequals", "lessthan", "morethan", "under", "notunder"]),
+            value: z.union([z.string(), z.number()]),
+            link: z.enum(["AND", "OR", "AND NOT", "OR NOT"]).optional(),
+          }),
+        )
+        .max(20)
+        .default([]),
+      display: z.array(searchField).max(20).optional().describe("Columns to return (default: name and ID)"),
+      sort: searchField.optional(),
+      order: z.enum(["ASC", "DESC"]).default("DESC"),
+      start: startSchema,
+      limit: limitSchema,
+    },
+    read,
+    run((b, a: any) =>
+      b.advancedSearch({
+        itemtype: a.itemtype,
+        filters: a.filters,
+        display: a.display,
+        sort: a.sort,
+        order: a.order,
+        start: a.start,
+        limit: a.limit,
+      }),
+    ),
+  );
+
+  add(
     "glpi_raw_get",
     "Raw GET on the GLPI API",
     "Read-only escape hatch: GET any endpoint of the API in use, relative to its root. " +
@@ -623,10 +729,137 @@ export function registerTools(server: McpServer, source: BackendSource, config: 
   );
 
   add(
+    "glpi_update_task",
+    "Update a task",
+    "Change a task of a ticket, change or problem: state, text, time spent, technician or group (by name or ID), " +
+      "or plan it with begin and end. task_id comes from glpi_my_tasks or glpi_get_ticket.",
+    {
+      task_id: id,
+      itil_type: itilType,
+      state: taskState.optional(),
+      content: z.string().min(1).optional(),
+      is_private: z.boolean().optional(),
+      duration_seconds: z.number().int().min(0).optional().describe("Total time spent, in seconds"),
+      technician: ref("Technician").optional(),
+      group: ref("Technician group").optional(),
+      begin: datetime.optional(),
+      end: datetime.optional(),
+    },
+    { ...write, idempotentHint: true },
+    run(async (b, a: any) => {
+      const r = await resolveAll(b, { tech: ["User", a.technician], group: ["Group", a.group] });
+      return b.updateTask(a.itil_type, a.task_id, {
+        state: a.state,
+        content: a.content,
+        isPrivate: a.is_private,
+        durationSeconds: a.duration_seconds,
+        techUserId: r.tech,
+        techGroupId: r.group,
+        begin: a.begin,
+        end: a.end,
+      });
+    }),
+  );
+
+  add(
+    "glpi_complete_task",
+    "Mark a task as done",
+    "Mark a task as done, optionally recording the time spent.",
+    { task_id: id, itil_type: itilType, duration_seconds: z.number().int().min(0).optional() },
+    { ...write, idempotentHint: true },
+    run((b, a: any) => b.updateTask(a.itil_type, a.task_id, { state: 2, durationSeconds: a.duration_seconds })),
+  );
+
+  add(
+    "glpi_respond_solution",
+    "Approve or refuse a solution",
+    "As the requester, approve the proposed solution (closes the ticket) or refuse it (reopens it; a reason is " +
+      "required). Confirm the decision with the user first.",
+    {
+      id,
+      itil_type: itilType,
+      decision: z.enum(["approve", "refuse"]),
+      comment: z.string().max(5000).optional(),
+    },
+    write,
+    run((b, a: any) => b.respondSolution(a.itil_type, a.id, a.decision, a.comment)),
+  );
+
+  add(
+    "glpi_reopen",
+    "Reopen a ticket",
+    "Reopen a solved or closed ticket, change or problem with a reason (added as a followup).",
+    { id, itil_type: itilType, reason: z.string().min(3).max(5000) },
+    write,
+    run((b, a: any) => b.respondSolution(a.itil_type, a.id, "refuse", a.reason)),
+  );
+
+  add(
+    "glpi_update_followup",
+    "Edit a followup",
+    "Correct the text or the privacy of an existing followup (followup id from glpi_get_ticket).",
+    { followup_id: id, content: z.string().min(1), is_private: z.boolean().optional() },
+    { ...write, idempotentHint: true },
+    run((b, a: any) => b.updateFollowup(a.followup_id, a.content, a.is_private)),
+  );
+
+  add(
+    "glpi_link_tickets",
+    "Link two tickets",
+    "Link a ticket to another one: linked, duplicate (of), child (of) or parent (of). Use 'duplicate' when " +
+      "glpi_find_similar finds the same issue already reported.",
+    { ticket_id: id, other_ticket_id: id, link: z.enum(["linked", "duplicate", "child", "parent"]).default("linked") },
+    write,
+    run((b, a: any) => b.linkTickets(a.ticket_id, a.other_ticket_id, a.link)),
+  );
+
+  add(
+    "glpi_link_item",
+    "Link an asset to a ticket",
+    "Associate an asset (Computer, Monitor, Phone, Printer, Software...) with a ticket, change or problem. The " +
+      "asset can be given by name or ID.",
+    { id, itil_type: itilType, itemtype: itemtype.default("Computer"), item: ref("Asset") },
+    write,
+    run(async (b, a: any) => {
+      const itemId = await resolveRef(b, a.itemtype, a.item);
+      return b.linkItem(a.itil_type, a.id, a.itemtype, itemId!);
+    }),
+  );
+
+  add(
+    "glpi_create_kb_article",
+    "Create a KB article",
+    "Write a knowledge base article, optionally in a category (by name), visible in an entity, and linked to the " +
+      "ticket it comes from. Turning a good ticket solution into an article is the typical use. Confirm the text first.",
+    {
+      name: z.string().min(3).max(255).describe("Title"),
+      answer: z.string().min(1).describe("Article body (HTML or plain text)"),
+      category: ref("KB category").optional(),
+      is_faq: z.boolean().default(false),
+      entity_id: z.number().int().min(0).optional().describe("Publish in this entity (0 = root)"),
+      recursive: z.boolean().default(true).describe("Also visible in child entities"),
+      from_ticket_id: id.optional().describe("Link the article to this ticket"),
+    },
+    write,
+    run(async (b, a: any) =>
+      b.createKbArticle({
+        name: a.name,
+        answer: a.answer,
+        categoryId: await resolveRef(b, "KnowbaseItemCategory", a.category),
+        isFaq: a.is_faq,
+        entityId: a.entity_id,
+        recursive: a.recursive,
+        linkItemtype: a.from_ticket_id !== undefined ? "Ticket" : undefined,
+        linkItemId: a.from_ticket_id,
+      }),
+    ),
+  );
+
+  add(
     "glpi_create_item",
     "Create a GLPI item",
     "Create an item of any itemtype (asset, location, KB article...). Fields use the active API's field names; " +
-      "check an existing item with glpi_get_item to see them.",
+      "list them with glpi_describe_itemtype (record_fields) or look at an existing item with glpi_get_item.",
     { itemtype, fields: fieldsObj },
     write,
     run((b, a: any) => b.createItem(a.itemtype, a.fields)),

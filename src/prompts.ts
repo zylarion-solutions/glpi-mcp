@@ -57,7 +57,7 @@ export function registerPrompts(server: McpServer, config: Config): string[] {
       message(
         [
           `Give me a short daily service desk briefing${group ? ` for the group "${group}"` : ""}.`,
-          "1. glpi_my_tickets: what is assigned to me and my groups, highest priority first.",
+          "1. glpi_my_tickets and glpi_my_tasks: what is assigned to me and my groups, highest priority first.",
           `2. glpi_sla_at_risk with within_hours 8${group ? ` and assigned_group "${group}"` : ""}: what is overdue or due today.`,
           `3. glpi_ticket_stats for yesterday${group ? ` and assigned_group "${group}"` : ""}: opened, solved, resolution time, SLA compliance.`,
           "Answer in at most 15 lines: first what needs action now, then the numbers. Use ticket IDs.",
@@ -117,6 +117,53 @@ export function registerPrompts(server: McpServer, config: Config): string[] {
       ),
   );
   names.push("new_incident");
+
+  server.registerPrompt(
+    "my_day",
+    {
+      title: "Plan my day",
+      description: "My open tasks, my queue and SLA risks, ordered into a plan for today.",
+      argsSchema: { hours: optionalText("Working hours left today (default 8)") },
+    },
+    ({ hours }) =>
+      message(
+        [
+          "Plan my working day in GLPI.",
+          "1. glpi_my_tasks (to-do): tasks assigned to me and my groups, planned ones first.",
+          "2. glpi_my_tickets: my open tickets, highest priority first.",
+          `3. glpi_sla_at_risk with within_hours ${hours || "8"}.`,
+          `Build a plan for the next ${hours || "8"} hours: SLA risks first, then planned tasks, then high priority work. ` +
+            "One line per item with its ID and the next concrete action.",
+          config.readOnly
+            ? "This server is read-only: I will update tasks in GLPI myself."
+            : "Offer to mark tasks done (glpi_complete_task) or plan them (glpi_update_task with begin/end) as I go, only after I confirm.",
+        ].join("\n"),
+      ),
+  );
+  names.push("my_day");
+
+  server.registerPrompt(
+    "solution_to_kb",
+    {
+      title: "Turn a solution into a KB article",
+      description: "Write a knowledge base article from how a ticket was solved.",
+      argsSchema: { ticket_id: z.string().regex(/^\d+$/).describe("ID of the solved ticket") },
+    },
+    ({ ticket_id }) =>
+      message(
+        [
+          `Turn the solution of ticket ${ticket_id} into a knowledge base article.`,
+          `1. Read it with glpi_get_ticket (id ${ticket_id}) and check with glpi_find_similar that no article already covers it.`,
+          "2. Draft the article for end users or technicians (say which): symptom, cause, step-by-step fix, and how to check it worked. " +
+            "Remove names, emails, phone numbers, hostnames and anything else specific to the requester.",
+          "3. Propose a title and a KB category (look it up with glpi_search_items, itemtype KnowbaseItemCategory).",
+          config.readOnly
+            ? "This server is read-only: give me the article to paste in GLPI."
+            : `4. After I approve the text, create it with glpi_create_kb_article, linked with from_ticket_id ${ticket_id}.`,
+        ].join("\n"),
+      ),
+  );
+  names.push("solution_to_kb");
 
   server.registerPrompt(
     "review_approvals",

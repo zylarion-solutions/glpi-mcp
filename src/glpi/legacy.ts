@@ -41,7 +41,17 @@ import {
   type TeamRole,
   type ValidationDecision,
   type ValidationItem,
+  TASK_STATE_LABELS,
+  type AdvancedSearchQuery,
+  type KbArticleInput,
+  type SearchField,
+  type SolutionDecision,
+  type TaskItem,
+  type TaskQuery,
+  type TaskUpdateInput,
+  type TicketLinkType,
 } from "./types.js";
+import { fold } from "./similar.js";
 
 export { stripTags };
 
@@ -78,11 +88,19 @@ const KB_FIELDS = { name: 6, id: 2, answer: 7 } as const;
 
 const ROLE_TO_TYPE: Record<TeamRole, number> = { requester: 1, assigned: 2, observer: 3 };
 
-const ITIL_LINKS: Record<ItilType, { fk: string; task: string; user: string; group: string; validation?: string }> = {
-  Ticket: { fk: "tickets_id", task: "TicketTask", user: "Ticket_User", group: "Group_Ticket", validation: "TicketValidation" },
-  Change: { fk: "changes_id", task: "ChangeTask", user: "Change_User", group: "Change_Group", validation: "ChangeValidation" },
-  Problem: { fk: "problems_id", task: "ProblemTask", user: "Problem_User", group: "Group_Problem" },
+const ITIL_LINKS: Record<
+  ItilType,
+  { fk: string; task: string; user: string; group: string; item: string; validation?: string }
+> = {
+  Ticket: { fk: "tickets_id", task: "TicketTask", user: "Ticket_User", group: "Group_Ticket", item: "Item_Ticket", validation: "TicketValidation" },
+  Change: { fk: "changes_id", task: "ChangeTask", user: "Change_User", group: "Change_Group", item: "Change_Item", validation: "ChangeValidation" },
+  Problem: { fk: "problems_id", task: "ProblemTask", user: "Problem_User", group: "Group_Problem", item: "Item_Problem" },
 };
+
+/** Ticket_Ticket::LINK_TO, DUPLICATE_WITH, SON_OF, PARENT_OF (GLPI 10). */
+const TICKET_LINK: Record<TicketLinkType, number> = { linked: 1, duplicate: 2, child: 3, parent: 4 };
+
+const SEARCH_TYPES = new Set(["contains", "equals", "notequals", "lessthan", "morethan", "under", "notunder"]);
 
 const VALIDATION_STATUS: Record<number, string> = { 1: "none", 2: "waiting", 3: "accepted", 4: "refused" };
 
@@ -112,6 +130,7 @@ export class LegacyBackend implements GlpiBackend {
   private sessionToken?: string;
   private sessionPromise?: Promise<string>;
   private sessionCache?: SessionInfo;
+  private readonly searchOptionsCache = new Map<string, SearchField[]>();
 
   constructor(
     private readonly config: Config,
@@ -958,6 +977,262 @@ export class LegacyBackend implements GlpiBackend {
       if (start + page >= total) break;
     }
     return computeItilStats(q, rows, total);
+  }
+
+  // ------------------------------------------------------------ operations
+
+  async myTasks(q: TaskQuery): Promise<TaskItem[]> {
+    const links = ITIL_LINKS[q.itilType];
+    const me = await this.session();
+    const groups = new Set(q.includeGroups ? me.groupIds : []);
+    const rows: Record<string, unknown>[] = [];
+    // searchText is a LIKE filter; one request per state, exact filtering below.
+    for (const state of q.states) {
+      const { body } = await this.request<Record<string, unknown>[]>("GET", links.task, {
+        query: {
+          searchText: { state },
+          add_keys_names: [links.fk, "users_id_tech", "groups_id_tech"],
+          sort: "date_mod",
+          order: "DESC",
+          range: "0-999",
+        },
+      });
+      if (Array.isArray(body)) rows.push(...body);
+    }
+    return rows
+      .filter((t) => q.states.includes(Number(t.state)))
+      .filter((t) => Number(t.users_id_tech) === me.userId || groups.has(Number(t.groups_id_tech)))
+      .sort((a, b) => String(a.begin ?? "9999").localeCompare(String(b.begin ?? "9999")) || Number(b.id) - Number(a.id))
+      .slice(0, q.limit)
+      .map((t) => {
+        const names = (t._keys_names ?? {}) as Record<string, unknown>;
+        return {
+          task_id: Number(t.id),
+          itil_type: q.itilType,
+          item_id: Number(t[links.fk]),
+          item_name: names[links.fk] as string | undefined,
+          state: TASK_STATE_LABELS[Number(t.state)] ?? String(t.state),
+          content: excerpt(htmlToText(t.content), 400),
+          technician: names.users_id_tech ?? (Number(t.users_id_tech) || undefined),
+          group: names.groups_id_tech ?? (Number(t.groups_id_tech) || undefined),
+          begin: (t.begin as string | null) ?? undefined,
+          end: (t.end as string | null) ?? undefined,
+          duration_seconds: Number(t.actiontime) || undefined,
+          date: (t.date ?? t.date_creation) as string | undefined,
+        };
+      });
+  }
+
+  async updateTask(itilType: ItilType, taskId: number, f: TaskUpdateInput): Promise<unknown> {
+    const links = ITIL_LINKS[itilType];
+    const input: Record<string, unknown> = {};
+    setIf(input, "content", f.content);
+    setIf(input, "state", f.state);
+    if (f.isPrivate !== undefined) input.is_private = f.isPrivate ? 1 : 0;
+    setIf(input, "actiontime", f.durationSeconds);
+    setIf(input, "users_id_tech", f.techUserId);
+    setIf(input, "groups_id_tech", f.techGroupId);
+    if ((f.begin === undefined) !== (f.end === undefined)) throw new Error("Give both begin and end to plan a task");
+    if (f.begin !== undefined && f.end !== undefined) {
+      if (f.end <= f.begin) throw new Error("end must be after begin");
+      // CommonITILTask turns plan[begin|end] into begin/end and recomputes the duration.
+      input.plan = { begin: f.begin, end: f.end };
+    }
+    if (!Object.keys(input).length) throw new Error("Nothing to update: give at least one field");
+    const { body } = await this.request("PUT", `${links.task}/${taskId}`, { body: { input } });
+    return body;
+  }
+
+  async respondSolution(itilType: ItilType, id: number, decision: SolutionDecision, comment?: string): Promise<unknown> {
+    if (decision === "refuse" && !comment?.trim()) throw new Error("GLPI requires a reason to refuse a solution or reopen an item");
+    // GLPI's own "approve / refuse the solution" buttons: a followup with add_close or add_reopen.
+    const input: Record<string, unknown> = { itemtype: itilType, items_id: id, content: comment ?? "" };
+    if (decision === "approve") input.add_close = 1;
+    else input.add_reopen = 1;
+    const { body } = await this.request("POST", "ITILFollowup", { body: { input } });
+    return body;
+  }
+
+  async updateFollowup(followupId: number, content: string, isPrivate?: boolean): Promise<unknown> {
+    const input: Record<string, unknown> = { content };
+    if (isPrivate !== undefined) input.is_private = isPrivate ? 1 : 0;
+    const { body } = await this.request("PUT", `ITILFollowup/${followupId}`, { body: { input } });
+    return body;
+  }
+
+  async linkTickets(ticketId: number, otherTicketId: number, link: TicketLinkType): Promise<unknown> {
+    if (ticketId === otherTicketId) throw new Error("A ticket cannot be linked to itself");
+    const { body } = await this.request("POST", "Ticket_Ticket", {
+      body: { input: { tickets_id_1: ticketId, tickets_id_2: otherTicketId, link: TICKET_LINK[link] } },
+    });
+    return body;
+  }
+
+  async linkItem(itilType: ItilType, id: number, itemtype: string, itemId: number): Promise<unknown> {
+    assertItemtype(itemtype);
+    const links = ITIL_LINKS[itilType];
+    const { body } = await this.request("POST", links.item, {
+      body: { input: { [links.fk]: id, itemtype, items_id: itemId } },
+    });
+    return body;
+  }
+
+  async itemHistory(itemtype: string, id: number, limit: number): Promise<unknown> {
+    assertItemtype(itemtype);
+    const [{ body }, fields] = await Promise.all([
+      this.request<Record<string, unknown>>("GET", `${itemtype}/${id}`, { query: { with_logs: true } }),
+      this.searchOptions(itemtype).catch(() => [] as SearchField[]),
+    ]);
+    const logs = body?._logs;
+    if (!Array.isArray(logs)) {
+      throw new Error("This GLPI profile cannot read the history (Log) of this item");
+    }
+    const byId = new Map(fields.map((f) => [f.id, f.name]));
+    return {
+      itemtype,
+      id,
+      total: logs.length,
+      entries: (logs as Record<string, unknown>[])
+        .sort((a, b) => String(b.date_mod).localeCompare(String(a.date_mod)) || Number(b.id) - Number(a.id))
+        .slice(0, limit)
+        .map((l) => {
+          const option = Number(l.id_search_option);
+          return {
+            date: l.date_mod,
+            user: l.user_name,
+            field: option ? (byId.get(option) ?? `search option ${option}`) : (l.itemtype_link || undefined),
+            action: Number(l.linked_action) || undefined,
+            old_value: cleanCell(l.old_value),
+            new_value: cleanCell(l.new_value),
+          };
+        }),
+    };
+  }
+
+  async createKbArticle(a: KbArticleInput): Promise<unknown> {
+    const input: Record<string, unknown> = { name: a.name, answer: a.answer, is_faq: a.isFaq ? 1 : 0 };
+    setIf(input, "knowbaseitemcategories_id", a.categoryId);
+    const { body } = await this.request<Record<string, unknown>>("POST", "KnowbaseItem", { body: { input } });
+    const articleId = Number(body?.id);
+    if (!Number.isFinite(articleId)) return body;
+    const extra: Record<string, unknown> = {};
+    if (a.entityId !== undefined) {
+      try {
+        await this.request("POST", "Entity_KnowbaseItem", {
+          body: { input: { knowbaseitems_id: articleId, entities_id: a.entityId, is_recursive: a.recursive ? 1 : 0 } },
+        });
+        extra.visible_in_entity = a.entityId;
+      } catch (err) {
+        extra.visibility_warning = `Article created but not published to entity ${a.entityId}: ${(err as Error).message}`;
+      }
+    } else {
+      extra.visibility_note = "Only its author (and KB admins) can see it until a visibility target is added.";
+    }
+    if (a.linkItemtype && a.linkItemId !== undefined) {
+      assertItemtype(a.linkItemtype);
+      try {
+        await this.request("POST", "KnowbaseItem_Item", {
+          body: { input: { knowbaseitems_id: articleId, itemtype: a.linkItemtype, items_id: a.linkItemId } },
+        });
+        extra.linked_to = `${a.linkItemtype} ${a.linkItemId}`;
+      } catch (err) {
+        extra.link_warning = (err as Error).message;
+      }
+    }
+    return { ...body, id: articleId, ...extra };
+  }
+
+  // ------------------------------------------------------------- discovery
+
+  /** Search options of an itemtype (cached per session): the field catalog for search and history. */
+  async searchOptions(itemtype: string): Promise<SearchField[]> {
+    assertItemtype(itemtype);
+    const cached = this.searchOptionsCache.get(itemtype);
+    if (cached) return cached;
+    const { body } = await this.request<Record<string, unknown>>("GET", `listSearchOptions/${itemtype}`);
+    const fields: SearchField[] = [];
+    for (const [key, raw] of Object.entries(body ?? {})) {
+      const id = Number(key);
+      // Section headers come back as plain strings ("common": "Characteristics").
+      if (!Number.isFinite(id) || !raw || typeof raw !== "object") continue;
+      const o = raw as Record<string, unknown>;
+      fields.push({
+        id,
+        name: String(o.name ?? ""),
+        uid: o.uid as string | undefined,
+        field: o.field as string | undefined,
+        table: o.table as string | undefined,
+        datatype: o.datatype as string | undefined,
+        searchtypes: Array.isArray(o.available_searchtypes) ? (o.available_searchtypes as string[]) : undefined,
+      });
+    }
+    this.searchOptionsCache.set(itemtype, fields);
+    return fields;
+  }
+
+  async describeItemtype(itemtype: string) {
+    const searchFields = await this.searchOptions(itemtype);
+    let recordFields: string[] | undefined;
+    try {
+      const { body } = await this.request<unknown[]>("GET", itemtype, { query: { range: "0-0" } });
+      const sample = Array.isArray(body) ? (body[0] as Record<string, unknown> | undefined) : undefined;
+      if (sample) recordFields = Object.keys(sample).filter((k) => k !== "links");
+    } catch {
+      recordFields = undefined;
+    }
+    return { itemtype, search_fields: searchFields, record_fields: recordFields };
+  }
+
+  /** Map a field given as ID, uid or (localized) name to its search option. */
+  resolveSearchField(fields: SearchField[], wanted: string | number): SearchField {
+    const text = String(wanted).trim();
+    if (/^\d+$/.test(text)) {
+      const byId = fields.find((f) => f.id === Number(text));
+      if (byId) return byId;
+    }
+    const folded = fold(text);
+    const exact = fields.filter(
+      (f) => f.uid === text || fold(f.name) === folded || (f.uid && fold(f.uid.split(".").pop() ?? "") === folded) || f.field === text,
+    );
+    if (exact.length === 1) return exact[0];
+    const hint = (exact.length ? exact : fields.filter((f) => fold(f.name).includes(folded)))
+      .slice(0, 8)
+      .map((f) => `${f.id} = ${f.name}${f.uid ? ` (${f.uid})` : ""}`)
+      .join("; ");
+    throw new Error(
+      `Field "${text}" ${exact.length ? "is ambiguous" : "was not found"}. ` +
+        (hint ? `Candidates: ${hint}. ` : "") +
+        "Use glpi_describe_itemtype to list the fields and pass the numeric ID.",
+    );
+  }
+
+  async advancedSearch(q: AdvancedSearchQuery): Promise<Page<Record<string, unknown>>> {
+    const fields = await this.searchOptions(q.itemtype);
+    const criteria: Criterion[] = q.filters.map((f, i) => {
+      if (!SEARCH_TYPES.has(f.searchtype)) throw new Error(`Unsupported searchtype: ${f.searchtype}`);
+      const field = this.resolveSearchField(fields, f.field);
+      if (field.searchtypes && !field.searchtypes.includes(f.searchtype)) {
+        throw new Error(`Field ${field.id} (${field.name}) supports: ${field.searchtypes.join(", ")}`);
+      }
+      return { link: i === 0 ? "AND" : (f.link ?? "AND"), field: field.id, searchtype: f.searchtype, value: f.value };
+    });
+    const display = (q.display?.length ? q.display : ["1", "2"]).map((d) => this.resolveSearchField(fields, d));
+    if (!display.some((d) => d.id === 2) && fields.some((f) => f.id === 2)) display.push(fields.find((f) => f.id === 2)!);
+    const sort = q.sort !== undefined ? this.resolveSearchField(fields, q.sort).id : undefined;
+    const { total, rows } = await this.search(q.itemtype, {
+      criteria,
+      display: display.map((d) => d.id),
+      sort,
+      order: q.order,
+      start: q.start,
+      limit: q.limit,
+    });
+    return {
+      start: q.start,
+      limit: q.limit,
+      total,
+      items: rows.map((r) => Object.fromEntries(display.map((d) => [d.name || String(d.id), cleanCell(r[String(d.id)])]))),
+    };
   }
 }
 

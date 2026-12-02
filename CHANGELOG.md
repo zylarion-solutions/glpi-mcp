@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-02
+
+### Added
+- Tasks: `glpi_my_tasks` (mine and my groups', across tickets, changes or problems), `glpi_update_task`
+  (state, text, time spent, technician or group by name, planning with begin/end) and `glpi_complete_task`.
+- Ticket lifecycle: `glpi_respond_solution` (approve or refuse as requester, like GLPI's own buttons),
+  `glpi_reopen`, `glpi_update_followup`, `glpi_link_tickets` (linked, duplicate, parent, child) and
+  `glpi_link_item` (asset to ticket, change or problem).
+- `glpi_item_history`: GLPI's history log of any item, with field names.
+- `glpi_create_kb_article`: category by name, entity visibility and a link to the source ticket.
+- Discovery: `glpi_describe_itemtype` (search and record fields of any itemtype) and `glpi_advanced_search`
+  (any field by ID, uid or localized name; relative dates).
+- Prompts: `my_day` and `solution_to_kb`.
+
 ## [0.2.0] - 2026-11-09
 
 ### Added

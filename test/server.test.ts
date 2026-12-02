@@ -43,7 +43,7 @@ describe("tool registration", () => {
   it("offers service desk prompts", async () => {
     const client = await connect({});
     const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
-    expect(prompts).toEqual(["triage", "daily_summary", "shift_handover", "new_incident", "review_approvals"]);
+    expect(prompts).toEqual(["triage", "daily_summary", "shift_handover", "new_incident", "my_day", "solution_to_kb", "review_approvals"]);
     const p = await client.getPrompt({ name: "new_incident", arguments: { description: "Outlook keeps asking for my password" } });
     const text = (p.messages[0].content as { text: string }).text;
     expect(text).toContain("glpi_find_similar");

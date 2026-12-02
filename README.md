@@ -20,7 +20,13 @@ Claude Code, the Claude API MCP connector or your own agents).
 
 | You say | The assistant uses |
 |---|---|
-| "What should I work on?" | `glpi_my_tickets`, `glpi_sla_at_risk` |
+| "What should I work on?" | `glpi_my_tickets`, `glpi_my_tasks`, `glpi_sla_at_risk` |
+| "Mark the backup task as done, 30 minutes" | `glpi_complete_task` |
+| "Plan the switch replacement for tomorrow 9 to 11" | `glpi_update_task` with begin/end |
+| "Ticket 4512 is the same as 4498" | `glpi_link_tickets` (duplicate) |
+| "Who changed the priority of 4512?" | `glpi_item_history` |
+| "Laptops not seen in 90 days" | `glpi_describe_itemtype`, `glpi_advanced_search` |
+| "Write a KB article from how we solved 4512" | `/solution_to_kb`, `glpi_create_kb_article` |
 | "Anything about to breach SLA for Service Desk?" | `glpi_sla_at_risk` (time to own / resolve, optional OLA) |
 | "Users say Outlook keeps asking for the password" | `glpi_find_similar` → KB articles, possible duplicates, how it was solved before |
 | "Open a ticket for that and assign it to Mario" | `glpi_create_ticket` with names resolved to IDs |
@@ -39,6 +45,8 @@ Clients that support MCP prompts show these as commands (in Claude: type `/` and
 | `daily_summary` | My queue, SLA risks and yesterday's numbers in a short briefing |
 | `shift_handover` | Hands over a person's or group's open work, SLA risks first |
 | `new_incident` | Turns a problem description into a ticket, offering KB fixes and duplicates first |
+| `my_day` | My tasks, queue and SLA risks ordered into a plan for today |
+| `solution_to_kb` | Turns a ticket's solution into a clean, anonymized KB article |
 | `review_approvals` | Walks through the approvals waiting for me with the context to decide |
 
 ## Tools
@@ -50,6 +58,7 @@ Clients that support MCP prompts show these as commands (in Claude: type `/` and
 | `glpi_server_info` | Active API and version, identity mode, safety modes |
 | `glpi_whoami` | GLPI user, profile, entity and groups the tools act as |
 | `glpi_my_tickets` | Open items assigned to me and my groups, highest priority first |
+| `glpi_my_tasks` | Tasks assigned to me and my groups across tickets, changes or problems, planned first |
 | `glpi_sla_at_risk` | Items past or near their time-to-own / time-to-resolve target (and OLA) |
 | `glpi_search_tickets` | Search tickets / changes / problems by status, priority, type, category, text, assignee, requester |
 | `glpi_get_ticket` | One item as text: description, timeline (followups, tasks, solutions), team, linked assets |
@@ -61,13 +70,20 @@ Clients that support MCP prompts show these as commands (in Claude: type `/` and
 | `glpi_list_attachments` / `glpi_get_attachment` | Documents of an item; download one (images as images, text as text) |
 | `glpi_pending_approvals` / `glpi_list_approvals` | Approvals waiting for me; approvals of one item |
 | `glpi_ticket_stats` | Metrics for a date range: volume, resolution time, time to own, SLA compliance |
+| `glpi_item_history` | Who changed what and when on any item (GLPI's history log) |
+| `glpi_describe_itemtype` | The real fields of any itemtype in your GLPI, for search, create and update |
+| `glpi_advanced_search` | GLPI's search engine on any itemtype and field, with relative dates (`-90DAY`, `NOW`) |
 | `glpi_raw_get` | Read-only GET on any endpoint of the active API |
 
 **Write** (only with `GLPI_READ_ONLY=false`)
 
 `glpi_create_ticket`, `glpi_update_ticket`, `glpi_add_followup`, `glpi_add_task`, `glpi_add_solution`,
 `glpi_assign` (requester / assigned / observer, user or group), `glpi_upload_attachment`,
-`glpi_request_approval`, `glpi_answer_approval`, `glpi_create_item`, `glpi_update_item`.
+`glpi_request_approval`, `glpi_answer_approval`, `glpi_update_task`, `glpi_complete_task`,
+`glpi_respond_solution` (approve / refuse as requester), `glpi_reopen`, `glpi_update_followup`,
+`glpi_link_tickets` (linked / duplicate / parent / child), `glpi_link_item` (asset to ticket),
+`glpi_create_kb_article` (category, entity visibility, link to the source ticket), `glpi_create_item`,
+`glpi_update_item`.
 
 **Delete** (only with `GLPI_READ_ONLY=false` **and** `GLPI_ALLOW_DELETE=true`): `glpi_delete_item`.
 
@@ -87,8 +103,9 @@ assistant asks which one you mean.
 | 9.5 / 10.x | Legacy REST API (`/apirest.php`) | App-Token (optional) + user token, or login/password |
 | 11.x / 12.x | High-Level API (`/api.php`, version pinned) **or** legacy REST API | OAuth2 password grant, or user token |
 
-Everything works on the legacy API. On the High-Level API, my queue, SLA dates, attachments, approvals,
-asset history and statistics are not available yet. GLPI 11 and 12 still ship the legacy API, so when legacy
+Everything works on the legacy API. On the High-Level API, my queue and tasks, SLA dates, attachments,
+approvals, asset and item history, ticket links, KB publishing, field discovery and statistics are not
+available yet. GLPI 11 and 12 still ship the legacy API, so when legacy
 credentials are configured as well (a user token, or the same username/password), those tools
 **automatically fall back to the legacy API**.
 

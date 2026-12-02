@@ -209,6 +209,88 @@ export interface ValidationItem {
   validation_date?: string;
 }
 
+export const TASK_STATE_LABELS: Record<number, string> = { 0: "information", 1: "to do", 2: "done" };
+
+export interface TaskQuery {
+  itilType: ItilType;
+  /** Also include tasks assigned to the user's groups. */
+  includeGroups: boolean;
+  /** Task states to include (0 information, 1 to do, 2 done). */
+  states: number[];
+  limit: number;
+}
+
+export interface TaskItem {
+  task_id: number;
+  itil_type: ItilType;
+  item_id: number;
+  item_name?: string;
+  state: string;
+  content: string;
+  technician?: unknown;
+  group?: unknown;
+  begin?: string;
+  end?: string;
+  duration_seconds?: number;
+  date?: string;
+}
+
+export interface TaskUpdateInput {
+  content?: string;
+  state?: number;
+  isPrivate?: boolean;
+  durationSeconds?: number;
+  techUserId?: number;
+  techGroupId?: number;
+  /** "YYYY-MM-DD HH:MM:SS" (GLPI server time); both or neither. */
+  begin?: string;
+  end?: string;
+}
+
+export type SolutionDecision = "approve" | "refuse";
+export type TicketLinkType = "linked" | "duplicate" | "child" | "parent";
+
+export interface SearchField {
+  id: number;
+  name: string;
+  uid?: string;
+  field?: string;
+  table?: string;
+  datatype?: string;
+  searchtypes?: string[];
+}
+
+export interface AdvancedFilter {
+  /** Search option: numeric ID, uid ("Ticket.name") or its (localized) name. */
+  field: string | number;
+  searchtype: "contains" | "equals" | "notequals" | "lessthan" | "morethan" | "under" | "notunder";
+  value: string | number;
+  link?: "AND" | "OR" | "AND NOT" | "OR NOT";
+}
+
+export interface AdvancedSearchQuery {
+  itemtype: string;
+  filters: AdvancedFilter[];
+  display?: Array<string | number>;
+  sort?: string | number;
+  order?: "ASC" | "DESC";
+  start: number;
+  limit: number;
+}
+
+export interface KbArticleInput {
+  name: string;
+  answer: string;
+  categoryId?: number;
+  isFaq?: boolean;
+  /** Make the article visible in this entity (and its children when recursive). */
+  entityId?: number;
+  recursive?: boolean;
+  /** Link the article to an item, e.g. the ticket it comes from. */
+  linkItemtype?: string;
+  linkItemId?: number;
+}
+
 export interface StatsQuery {
   itilType: ItilType;
   /** Inclusive, "YYYY-MM-DD". */
@@ -269,6 +351,20 @@ export interface GlpiBackend {
   answerValidation(itilType: ItilType, validationId: number, decision: ValidationDecision, comment?: string): Promise<unknown>;
   assetContext(itemtype: string, id: number, ticketLimit: number): Promise<unknown>;
   itilStats(q: StatsQuery): Promise<unknown>;
+
+  // --- Operations (v0.3)
+  myTasks(q: TaskQuery): Promise<TaskItem[]>;
+  updateTask(itilType: ItilType, taskId: number, f: TaskUpdateInput): Promise<unknown>;
+  respondSolution(itilType: ItilType, id: number, decision: SolutionDecision, comment?: string): Promise<unknown>;
+  updateFollowup(followupId: number, content: string, isPrivate?: boolean): Promise<unknown>;
+  linkTickets(ticketId: number, otherTicketId: number, link: TicketLinkType): Promise<unknown>;
+  linkItem(itilType: ItilType, id: number, itemtype: string, itemId: number): Promise<unknown>;
+  itemHistory(itemtype: string, id: number, limit: number): Promise<unknown>;
+  createKbArticle(input: KbArticleInput): Promise<unknown>;
+
+  // --- Discovery
+  describeItemtype(itemtype: string): Promise<{ itemtype: string; search_fields: SearchField[]; record_fields?: string[] }>;
+  advancedSearch(q: AdvancedSearchQuery): Promise<Page<Record<string, unknown>>>;
 
   close(): Promise<void>;
 }
