@@ -19,7 +19,7 @@
     "claude",
     "model-context-protocol"
   ],
-  "author": "Javier S. Flórez",
+  "author": "Zylarion",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
