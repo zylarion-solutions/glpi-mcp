@@ -1,5 +1,5 @@
 /**
- * Backend for the legacy REST API (/apirest.php), available in GLPI 9.5, 10 and 11.
+ * Backend for the legacy REST API (/apirest.php), available in GLPI 9.5, 10, 11 and 12.
  *
  * Auth: initSession with an App-Token (optional, if the API client defines one)
  * plus either "Authorization: user_token <token>" or HTTP Basic login/password.
@@ -71,10 +71,10 @@ export const ITIL_FIELDS = {
 /** Name-like search options per itemtype (default: 1). */
 const NAME_FIELDS: Record<string, number[]> = {
   User: [1, 9, 34], // login, firstname, realname
-  KnowbaseItem: [6],
 };
 
-const KB_FIELDS = { name: 6, id: 2, answer: 7 } as const;
+/** The article title is option 6 up to GLPI 10 and option 1 from GLPI 11 (see kbNameField). */
+const KB_FIELDS = { legacyName: 6, id: 2, answer: 7 } as const;
 
 const ROLE_TO_TYPE: Record<TeamRole, number> = { requester: 1, assigned: 2, observer: 3 };
 
@@ -112,6 +112,7 @@ export class LegacyBackend implements GlpiBackend {
   private sessionToken?: string;
   private sessionPromise?: Promise<string>;
   private sessionCache?: SessionInfo;
+  private kbNameFieldCache?: number;
 
   constructor(
     private readonly config: Config,
@@ -527,9 +528,24 @@ export class LegacyBackend implements GlpiBackend {
 
   // --------------------------------------------------------------- generic
 
+  /** Search option ID of the KB article title: GLPI 11 moved it, so ask GLPI once and remember it. */
+  private async kbNameField(): Promise<number> {
+    if (this.kbNameFieldCache === undefined) {
+      const { body } = await this.request<Record<string, { table?: string; field?: string }>>(
+        "GET",
+        "listSearchOptions/KnowbaseItem",
+      );
+      const found = Object.entries(body ?? {}).find(
+        ([id, o]) => /^\d+$/.test(id) && o?.table === "glpi_knowbaseitems" && o.field === "name",
+      );
+      this.kbNameFieldCache = found ? Number(found[0]) : KB_FIELDS.legacyName;
+    }
+    return this.kbNameFieldCache;
+  }
+
   async searchItems(itemtype: string, text: string, start: number, limit: number): Promise<Page<ItemRef>> {
     assertItemtype(itemtype);
-    const nameFields = NAME_FIELDS[itemtype] ?? [1];
+    const nameFields = itemtype === "KnowbaseItem" ? [await this.kbNameField()] : (NAME_FIELDS[itemtype] ?? [1]);
     const criteria: Criterion[] = nameFields.map((field, i) => ({
       link: i === 0 ? "AND" : "OR",
       field,
@@ -697,14 +713,15 @@ export class LegacyBackend implements GlpiBackend {
 
     if (q.includeKb) {
       try {
+        const nameField = await this.kbNameField();
         const { rows } = await this.search("KnowbaseItem", {
-          criteria: [termCriteria(KB_FIELDS.name, KB_FIELDS.answer)],
-          display: [KB_FIELDS.name, KB_FIELDS.id, KB_FIELDS.answer],
+          criteria: [termCriteria(nameField, KB_FIELDS.answer)],
+          display: [nameField, KB_FIELDS.id, KB_FIELDS.answer],
           start: 0,
           limit: pool,
         });
         for (const r of rows) {
-          const name = cleanCell(r[String(KB_FIELDS.name)]) ?? "";
+          const name = cleanCell(r[String(nameField)]) ?? "";
           const body = htmlToText(r[String(KB_FIELDS.answer)]);
           hits.push({ kind: "kb_article", id: Number(r[String(KB_FIELDS.id)]), name, score: score(name, body), excerpt: excerpt(body) });
         }

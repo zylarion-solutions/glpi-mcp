@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `examples/docker`: private setup next to a Dockerized GLPI 11, over stdio and without opening ports.
+
+### Fixed
+- GLPI 11 legacy API: `glpi_search_knowledgebase` and `glpi_find_similar` failed with "Bad field ID in search
+  criteria" because the article title moved to another search option. The server now asks GLPI which one it is.
+
 ## [0.2.0] - 2026-11-09
 
 ### Added
