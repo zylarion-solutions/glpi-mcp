@@ -176,6 +176,7 @@ claude mcp add --scope user glpi -- ~/glpi-mcp-run/glpi-mcp.sh
 
 `setup-glpi.php` (GLPI 11) creates the user `svc-mcp` with the Read-Only profile, an API client limited to the
 Docker network, and turns on the legacy REST API for token logins only. The Read-Only profile cannot see approvals.
+Run it again if Docker recreates the network with another subnet: the tokens stay the same.
 
 From another computer that reaches the server over SSH with a key:
 

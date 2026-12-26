@@ -90,7 +90,8 @@ if (count($links) !== 1 || (int) reset($links)['profiles_id'] !== $profile->getI
     fail('svc-mcp must have the Read-Only profile and no other; review it in Administration > Users');
 }
 
-$range = ['ipv4_range_start' => $start, 'ipv4_range_end' => $end, 'is_active' => 1];
+// GLPI takes the range as dotted addresses and stores numbers; anything else is saved as "no limit".
+$range = ['ipv4_range_start' => long2ip($start), 'ipv4_range_end' => long2ip($end), 'is_active' => 1];
 $client = new APIClient();
 if ($client->getFromDBByCrit(['name' => 'glpi-mcp'])) {
     $client->update($range + ['id' => $client->getID()]);
@@ -101,6 +102,10 @@ if ($client->getFromDBByCrit(['name' => 'glpi-mcp'])) {
     info('created: API client glpi-mcp');
 }
 $client->getFromDBByCrit(['name' => 'glpi-mcp']);
+
+if ((int) $client->fields['ipv4_range_start'] !== $start || (int) $client->fields['ipv4_range_end'] !== $end) {
+    fail('GLPI did not store the network limit of the API client');
+}
 
 $appToken = (new GLPIKey())->decrypt((string) $client->fields['app_token']);
 $userToken = $user->getAuthToken('api_token');
