@@ -75,10 +75,45 @@ describe("slaAtRisk", () => {
   });
 });
 
+/** listSearchOptions/KnowbaseItem: the title is option 6 up to GLPI 10 and option 1 from GLPI 11. */
+const kbOptions = (nameId: number) => ({
+  common: { name: "Characteristics" },
+  "2": { table: "glpi_knowbaseitems", field: "id" },
+  "7": { table: "glpi_knowbaseitems", field: "answer" },
+  "70": { table: "glpi_users", field: "name" },
+  [String(nameId)]: { table: "glpi_knowbaseitems", field: "name" },
+});
+
+describe("knowledge base title option", () => {
+  it.each([
+    ["GLPI 10", 6],
+    ["GLPI 11", 1],
+  ])("asks %s which search option holds the article title, once", async (_version, nameId) => {
+    const { fetch, calls } = legacyGlpi((c) => {
+      const p = c.url.pathname;
+      if (p.endsWith("/listSearchOptions/KnowbaseItem")) return { body: kbOptions(nameId) };
+      if (p.endsWith("/search/KnowbaseItem")) {
+        return { body: { totalcount: 1, data: [{ [nameId]: "Outlook asks for the password", "2": 5, "7": "<p>Clear it</p>" }] } };
+      }
+      return undefined;
+    });
+    const backend = new LegacyBackend(cfg, fetch);
+    const page = await backend.searchItems("KnowbaseItem", "Outlook", 0, 10);
+    expect(page.items).toEqual([{ id: 5, name: "Outlook asks for the password" }]);
+    const hits = await backend.findSimilar({ text: "Outlook password", includeKb: true, includeOpen: false, includeSolved: false, limit: 5 });
+    expect(hits[0]).toMatchObject({ kind: "kb_article", id: 5, name: "Outlook asks for the password" });
+    const searches = calls.filter((c) => c.url.pathname.endsWith("/search/KnowbaseItem")).map(query);
+    expect(searches).toHaveLength(2);
+    for (const q of searches) expect(q).toContain(`[field]=${nameId}&`);
+    expect(calls.filter((c) => c.url.pathname.includes("listSearchOptions"))).toHaveLength(1);
+  });
+});
+
 describe("findSimilar", () => {
   it("searches KB, open and solved tickets with OR'ed keywords, ranks them and adds solutions", async () => {
     const { fetch, calls } = legacyGlpi((c) => {
       const p = c.url.pathname;
+      if (p.endsWith("/listSearchOptions/KnowbaseItem")) return { body: kbOptions(6) };
       if (p.endsWith("/search/KnowbaseItem")) {
         return { body: { totalcount: 1, data: [{ "6": "VPN error 809", "2": 31, "7": "<p>Open UDP 500 and 4500</p>" }] } };
       }

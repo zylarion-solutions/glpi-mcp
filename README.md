@@ -96,8 +96,8 @@ credentials are configured as well (a user token, or the same username/password)
 
 ## 1. Prepare GLPI
 
-**Enable the API** (any version): *Setup > General > API*: enable the REST API and
-"Enable login with external token". Optionally add an API client with an **App-Token** and restrict it by IP.
+**Enable the API** (any version): *Setup > General > API*: enable the REST API ("Enable Legacy REST API" in
+GLPI 11+) and "Enable login with external token". Optionally add an API client with an **App-Token** and restrict it by IP.
 
 Then choose how the tools act in GLPI:
 
@@ -151,6 +151,39 @@ claude mcp add glpi \
   }
 }
 ```
+
+### Private: GLPI in Docker on your own server
+
+When GLPI runs in Docker on a server that is not public (home lab, VPN, Tailscale), run glpi-mcp next to it over
+stdio. No port is opened, nothing stays running and the tokens never leave the server. The files are in
+[`examples/docker`](examples/docker).
+
+First give the four factory accounts (`glpi`, `tech`, `normal`, `post-only`) new passwords in
+*Administration > Users*; the setup script refuses to continue otherwise. Then, on the server, from a clone of this
+repo, with your GLPI container and its Docker network in place of `glpi` and `glpi-net`:
+
+```sh
+docker build -t glpi-mcp .
+mkdir -m 700 -p ~/glpi-mcp-run && cp examples/docker/glpi-mcp.sh ~/glpi-mcp-run/
+(
+  umask 077
+  subnet=$(docker network inspect glpi-net -f '{{(index .IPAM.Config 0).Subnet}}')
+  docker exec -i -e SUBNET="$subnet" glpi php < examples/docker/setup-glpi.php > ~/glpi-mcp-run/.env &&
+    printf 'GLPI_URL=http://glpi\nGLPI_API_MODE=legacy\nGLPI_READ_ONLY=true\n' >> ~/glpi-mcp-run/.env
+)
+claude mcp add --scope user glpi -- ~/glpi-mcp-run/glpi-mcp.sh
+```
+
+`setup-glpi.php` (GLPI 11) creates the user `svc-mcp` with the Read-Only profile, an API client limited to the
+Docker network, and turns on the legacy REST API for token logins only. The Read-Only profile cannot see approvals.
+
+From another computer that reaches the server over SSH with a key:
+
+```sh
+claude mcp add --scope user glpi -- ssh my-server glpi-mcp-run/glpi-mcp.sh
+```
+
+claude.ai connectors cannot use this mode: they need the public HTTPS server described next.
 
 ### Remote server (Streamable HTTP)
 
